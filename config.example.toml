@@ -1,0 +1,127 @@
+# Copy to ~/.config/cairn/config.toml and fill in real values.
+
+[linear]
+api_key = "lin_api_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+bot_user_id = "usr_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+team_key = "ENG"
+
+[budget]
+monthly_usd = 200.0
+per_issue_usd = 15.0
+max_review_iterations = 3
+
+[workers]
+# Optional. Gates cairn/run.py's `--dangerously-skip-permissions` (claude) usage --
+# that flag is only ever passed when this is exactly "docker". Omit this key
+# entirely to keep skip-permissions disabled everywhere.
+sandbox = "docker"
+
+# Each worker is a CLI (`cmd`) plus a model, and optionally an `env` table that
+# is merged over the parent environment for that phase's subprocess only.
+#
+# `env` is what makes cross-vendor review possible. The `claude` CLI talks to
+# whatever ANTHROPIC_BASE_URL points at, so any provider speaking the Anthropic
+# messages protocol -- Moonshot (Kimi), Z.ai (GLM), MiniMax, and others -- runs
+# through it with no change to cairn. Setting the env per worker rather than
+# globally is the difference between "every phase uses one vendor" and the
+# cross-family review this pipeline is built around.
+#
+# The setup below is the recommended one: the cheap-and-excellent model does
+# spec and build (where ~90% of the tokens go), and a *different vendor* does
+# review, because a model tends not to catch the mistakes it would make itself.
+
+# Spec and review run on your Claude subscription; build runs on OpenAI via the
+# codex CLI. That split is deliberate on two axes:
+#   - build and review are different model families, so the reviewer does not
+#     share the builder's blind spots;
+#   - the two phases draw on two different subscription quotas, so a heavy build
+#     week cannot starve review.
+
+[workers.spec]
+cmd   = "claude"
+model = "claude-opus-5"
+
+[workers.build]
+cmd   = "codex"
+model = "gpt-5.6-sol"
+# Consider "gpt-5.6-terra" instead. Build is a long agentic loop billed per turn,
+# and Terra is half Sol's rate ($2.50/$15 vs $5/$30) with a larger per-window
+# message allowance -- on a subscription that is the binding constraint, not the
+# monthly total. Switch back to Sol if first-pass review rate drops.
+
+[workers.review]
+cmd   = "claude"
+model = "claude-opus-5"
+
+[models]
+allowlist = ["gpt-5.6-sol", "gpt-5.6-terra", "claude-opus-5", "claude-sonnet-5"]
+
+# USD per million tokens.
+#
+# Required for every allowlisted model that a worker which CANNOT report its own
+# cost might run. Two kinds of worker can't: `codex exec --json` reports token
+# counts only, and the `claude` CLI pointed at a third-party ANTHROPIC_BASE_URL
+# has no price list for the model on the other end. Without these rates such a
+# run would spend real money and record $0 against the budget, so cairn refuses to
+# load a config that leaves a gap. (A per-issue ```cairn model override can select
+# any allowlisted model, which is why they all need a price, not just the ones
+# named under [workers].)
+#
+# A first-party `claude` worker with no `env` reports its own total_cost_usd and
+# needs no entry here -- but keep one anyway if you want `cairn metrics` to price
+# subscription usage at notional API rates.
+[models.pricing."gpt-5.6-sol"]
+input_per_mtok_usd        = 5.0
+cached_input_per_mtok_usd = 0.5   # 90% cache-read discount
+output_per_mtok_usd       = 30.0  # reasoning tokens bill here -- effort is a cost dial
+
+[models.pricing."gpt-5.6-terra"]
+input_per_mtok_usd        = 2.5
+cached_input_per_mtok_usd = 0.25
+output_per_mtok_usd       = 15.0
+
+[models.pricing."claude-opus-5"]
+input_per_mtok_usd        = 5.0
+cached_input_per_mtok_usd = 0.5
+output_per_mtok_usd       = 25.0
+
+[models.pricing."claude-sonnet-5"]
+input_per_mtok_usd        = 3.0
+cached_input_per_mtok_usd = 0.3
+output_per_mtok_usd       = 15.0
+
+[gates]
+# Deterministic checks that run before the review model is invoked, so the
+# reviewer never spends a full-diff model call discovering a compile error.
+max_diff_lines  = 800  # added+removed lines; over this, the ticket must be split
+check_timeout_s = 900
+
+[repos.ENG]
+path = "/Users/you/code/eng-repo"
+base_branch = "main"
+# Compile / test / lint / typecheck. Required. Run via the shell in the issue's
+# worktree; a non-zero exit bounces the work straight back to build with the
+# output attached, without invoking the reviewer. A repo with genuinely no
+# checks must say so explicitly with `check_cmd = "true"`.
+check_cmd = "make check"
+# Optional, but you almost certainly need it. Checks run in the issue's git
+# worktree, which contains only *tracked* files -- no .venv, no node_modules, no
+# target/, no .env. `pytest` on a fresh worktree fails with ModuleNotFoundError
+# for every issue until something installs dependencies there. That is this.
+# Its failure is treated as an environment error, never as a verdict on the diff,
+# so a broken lockfile never bounces the issue back to build to "fix".
+setup_cmd = "uv sync --frozen"
+
+[states]
+# Linear workflow-state names cairn/phases.py and cairn/reconcile.py move issues
+# through and poll. These must match your team's actual state names exactly
+# (cairn resolves them via Linear's API and fails loud if a name doesn't exist).
+todo = "Todo"                      # reconcile.py starts spec here
+human_review = "Spec Review"       # spec phase done -> a human reviews SPEC.md
+review = "Review"                  # build phase done -> reconcile.py starts review here
+ready_to_merge = "Ready to Merge"  # review phase passed -> reconcile.py starts ship here
+development = "Ready to Develop"   # a human approves the spec here, AND a failed review
+                                    # sends an issue back here for rework -- reconcile.py
+                                    # starts build for either case (see cairn/reconcile.py)
+blocked = "Blocked"                # review iteration limit reached -> human needed
+post_pr = "In Review (PR)"         # ship phase opened the PR

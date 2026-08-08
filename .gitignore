@@ -1,0 +1,16 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# sdd's own state and logs live outside the repo (~/.config/sdd, ~/.local/state/sdd),
+# but keep these out in case anyone points DEFAULT_DB_PATH at the checkout.
+*.db
+*.db-wal
+*.db-shm
+
+# Never commit a real config -- it holds a Linear API key.
+config.toml
+
+.DS_Store
